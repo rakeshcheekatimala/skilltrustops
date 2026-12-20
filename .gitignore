@@ -20,3 +20,4 @@ benchmarks/market-scan/.benchmark-work/
 web/dist/
 web/test-results/
 web/playwright-report/
+.vercel
