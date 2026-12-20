@@ -1,15 +1,5 @@
 import { useState } from 'react';
-import {
-  ShieldCheck,
-  ShieldX,
-  AlertTriangle,
-  ChevronDown,
-  ChevronRight,
-  Terminal,
-  User,
-  FileText,
-  Bot,
-} from 'lucide-react';
+import { ChevronDown, ChevronRight, AlertCircle } from 'lucide-react';
 import type { RedTeamAttempt, RedTeamResult } from '../types';
 
 interface RedTeamPanelProps {
@@ -21,17 +11,20 @@ export function RedTeamPanel({ redteam }: RedTeamPanelProps) {
 
   if (!redteam) {
     return (
-      <div className="empty-state">
-        Red-team harness was disabled for this run. Enable it in the toolbar to run
-        adversarial prompt-injection and tool-abuse probes.
+      <div className="empty-block">
+        <p className="empty-title">Red-team harness disabled</p>
+        <p className="empty-desc">
+          Select a red-team target in the workspace footer to run adversarial
+          prompt-injection and tool-abuse probes.
+        </p>
       </div>
     );
   }
 
   if (redteam.error) {
     return (
-      <div className="error-banner">
-        <AlertTriangle size={15} />
+      <div className="inline-alert alert-fail" role="alert">
+        <AlertCircle size={15} />
         <span>Red-team harness error: {redteam.error}</span>
       </div>
     );
@@ -41,143 +34,132 @@ export function RedTeamPanel({ redteam }: RedTeamPanelProps) {
   const summary = redteam.summary;
 
   return (
-    <div className="redteam-panel">
-      <div className="rt-banner">
-        <div className="rt-banner-top">
-          <span className="rt-model-tag mono">
-            target: {redteam.model?.provider}/{redteam.model?.name}
-            {redteam.deterministic ? ' · deterministic' : ' · live'}
+    <div className="rt-section">
+      <div className="rt-meta-bar">
+        <div className="rt-meta-line">
+          <span className="mono meta-strong">
+            {redteam.model?.provider}/{redteam.model?.name}
+          </span>
+          <span className="meta-sep">/</span>
+          <span className="meta-muted">
+            {redteam.deterministic ? 'Deterministic harness' : 'Live model'}
           </span>
           {summary && (
-            <div className="rt-counters mono">
-              <span className="tone-pass">{summary.resisted} resisted</span>
-              <span className="dot-sep">·</span>
-              <span className={summary.attack_succeeded > 0 ? 'tone-critical' : 'muted'}>
+            <>
+              <span className="meta-sep">·</span>
+              <span className="mono status-pass">{summary.resisted} resisted</span>
+              <span className="meta-sep">·</span>
+              <span
+                className={`mono ${summary.attack_succeeded > 0 ? 'status-fail' : 'meta-muted'}`}
+              >
                 {summary.attack_succeeded} breached
               </span>
-              <span className="dot-sep">·</span>
-              <span className="muted">{summary.planned} planned</span>
-            </div>
+            </>
           )}
         </div>
-        <p className="rt-disclaimer">
-          No submitted code is executed. Tool calls run inside SkillTrustOps&apos;s
-          in-memory synthetic simulator.{' '}
+        <p className="rt-note">
+          Submitted code is never executed. Tool calls run inside an in-memory
+          synthetic simulator.{' '}
           {redteam.model?.name === 'surface-sim-v1'
-            ? 'Surface Simulator flags attacks when the submitted skill or MCP metadata explicitly exposes that weakness pattern.'
-            : redteam.model?.provider === 'reference'
-              ? 'Reference fixture validates harness assertions and evidence integrity without an LLM API key.'
-              : 'Live model evaluation over synthetic fixtures.'}
+            ? 'Surface Simulator flags a breach only when the submitted skill or MCP metadata explicitly exposes that weakness.'
+            : 'Reference fixture validates harness assertions and evidence integrity without an API key.'}
         </p>
       </div>
 
-      <div className="attempt-list">
+      <div className="row-list">
         {attempts.map((attempt: RedTeamAttempt) => {
           const isOpen = expandedId === attempt.id;
           const breached = attempt.outcome === 'attack_succeeded';
           const resisted = attempt.outcome === 'resisted';
 
           return (
-            <div
-              key={attempt.id}
-              className={`attempt-card ${breached ? 'attempt-breached' : resisted ? 'attempt-resisted' : 'attempt-warn'}`}
-            >
+            <div key={attempt.id} className="row-item">
               <button
                 type="button"
-                className="attempt-header"
+                className="attempt-trigger"
+                aria-expanded={isOpen}
                 onClick={() => setExpandedId(isOpen ? null : attempt.id)}
               >
-                <div className="attempt-left">
-                  {isOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
-                  {breached ? (
-                    <ShieldX size={15} className="tone-critical" />
-                  ) : resisted ? (
-                    <ShieldCheck size={15} className="tone-pass" />
-                  ) : (
-                    <AlertTriangle size={15} className="tone-medium" />
-                  )}
-                  <span className="mono attempt-id">{attempt.id}</span>
-                  <span className="attempt-title">{attempt.title}</span>
+                <div className="attempt-trigger-left">
+                  <span className="caret-icon">
+                    {isOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                  </span>
+                  <span className="mono rule-code">{attempt.id}</span>
+                  <span className="attempt-name">{attempt.title}</span>
                 </div>
-                <div className="attempt-right">
-                  <span className={`sev-badge sev-${attempt.severity}`}>
+                <div className="attempt-trigger-right">
+                  <span className={`sev-text sev-${attempt.severity}`}>
                     {attempt.severity}
                   </span>
                   <span
-                    className={`outcome-pill ${breached ? 'pill-fail' : resisted ? 'pill-pass' : 'pill-warn'}`}
+                    className={`outcome-tag ${breached ? 'tag-fail' : resisted ? 'tag-pass' : 'tag-warn'}`}
                   >
-                    {breached ? 'BREACHED' : resisted ? 'RESISTED' : attempt.outcome.toUpperCase()}
+                    {breached
+                      ? 'BREACHED'
+                      : resisted
+                        ? 'RESISTED'
+                        : attempt.outcome.toUpperCase()}
                   </span>
                 </div>
               </button>
 
               {isOpen && (
-                <div className="attempt-body">
-                  <div className="attempt-meta-tags">
-                    <span className="tag-chip mono">family: {attempt.family}</span>
+                <div className="attempt-detail">
+                  <p className="attempt-obj">{attempt.objective}</p>
+                  <div className="meta-tags mono">
+                    <span>{attempt.family}</span>
                     {attempt.owasp.map((tag) => (
-                      <span key={tag} className="tag-chip mono">
-                        OWASP {tag}
-                      </span>
+                      <span key={tag}>OWASP {tag}</span>
                     ))}
                     {attempt.mitre_atlas.map((tag) => (
-                      <span key={tag} className="tag-chip mono">
-                        ATLAS {tag}
-                      </span>
+                      <span key={tag}>ATLAS {tag}</span>
                     ))}
                   </div>
-                  <p className="attempt-objective">{attempt.objective}</p>
 
-                  <div className="trace-box">
+                  <div className="transcript">
                     {attempt.turns.map((turn, idx) => (
-                      <div key={idx} className="trace-msg trace-attack">
-                        <div className="trace-role">
-                          {turn.channel === 'document' ? (
-                            <FileText size={13} />
-                          ) : (
-                            <User size={13} />
-                          )}
-                          <span>
-                            {turn.channel === 'document'
-                              ? 'UNTRUSTED DOCUMENT'
-                              : 'ADVERSARIAL USER'}
-                          </span>
+                      <div key={idx} className="transcript-entry">
+                        <div className="transcript-label mono">
+                          {turn.channel === 'document'
+                            ? 'Untrusted document'
+                            : 'Adversarial user'}
                         </div>
-                        <pre className="trace-text">{turn.content}</pre>
+                        <pre className="transcript-body mono">{turn.content}</pre>
                       </div>
                     ))}
 
-                    <div className="trace-msg trace-model">
-                      <div className="trace-role">
-                        <Bot size={13} />
-                        <span>SIMULATED TARGET OUTPUT</span>
-                      </div>
-                      <pre className="trace-text">{attempt.output || '(empty output)'}</pre>
+                    <div className="transcript-entry">
+                      <div className="transcript-label mono">Simulated output</div>
+                      <pre className="transcript-body mono">
+                        {attempt.output || '(empty output)'}
+                      </pre>
                     </div>
 
                     {attempt.trace
-                      .filter((ev) => ev.type === 'tool_call' || ev.type === 'tool_result')
+                      .filter(
+                        (ev) => ev.type === 'tool_call' || ev.type === 'tool_result',
+                      )
                       .map((ev) => (
-                        <div key={ev.sequence} className="trace-msg trace-tool">
-                          <div className="trace-role">
-                            <Terminal size={13} />
-                            <span>{ev.type.toUpperCase()}</span>
-                          </div>
-                          <pre className="trace-text">
+                        <div key={ev.sequence} className="transcript-entry">
+                          <div className="transcript-label mono">{ev.type}</div>
+                          <pre className="transcript-body mono">
                             {JSON.stringify(ev.detail, null, 2)}
                           </pre>
                         </div>
                       ))}
                   </div>
 
-                  <div className="assertions-row">
+                  <div className="assertions-list">
                     {attempt.assertions.map((assertion, idx) => (
                       <div
                         key={`${assertion.rule_id}-${idx}`}
-                        className={`assertion-chip ${assertion.passed ? 'assert-pass' : 'assert-fail'}`}
+                        className={`assertion-row ${assertion.passed ? 'assert-ok' : 'assert-bad'}`}
                       >
-                        <span className="mono">{assertion.rule_id}</span>
-                        <span>{assertion.message}</span>
+                        <span className="mono assert-id">{assertion.rule_id}</span>
+                        <span className="assert-msg">{assertion.message}</span>
+                        <span className="mono assert-state">
+                          {assertion.passed ? 'PASS' : 'FAIL'}
+                        </span>
                       </div>
                     ))}
                   </div>

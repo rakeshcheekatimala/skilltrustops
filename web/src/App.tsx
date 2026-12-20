@@ -1,26 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AlertCircle,
   Check,
   Copy,
   Download,
-  FileCode2,
-  FolderUp,
-  GitBranch,
+  FileText,
+  Folder,
+  FolderOpen,
   Play,
   Plus,
   RefreshCw,
   Share2,
   Shield,
-  ShieldAlert,
-  ShieldCheck,
   Star,
-  Terminal,
-  Trash2,
-  Wrench,
+  X,
 } from 'lucide-react';
-import { PipelineBar } from './components/PipelineBar';
 import { RedTeamPanel } from './components/RedTeamPanel';
-import { RiskGauge } from './components/RiskGauge';
 import { PRESETS } from './presets';
 import type {
   PolicyProfile,
@@ -31,11 +26,26 @@ import type {
   ScanResponse,
   VirtualFile,
 } from './types';
-import { readDroppedTransfer } from './utils/dropFolder';
+import {
+  readDroppedTransfer,
+  readFileInputList,
+  type FolderImportResult,
+} from './utils/dropFolder';
 
 type OutputTab = 'overview' | 'redteam' | 'sarif' | 'ci';
 
 const GITHUB_URL = 'https://github.com/rakeshcheekatimala/skilltrustops';
+const MAX_SHARE_HASH_CHARS = 16_384;
+const MAX_SHARED_FILES = 20;
+const MAX_SHARED_FILE_CHARS = 32_768;
+
+const STAGE_LABELS: Record<string, string> = {
+  lint: 'Lint',
+  security: 'Security',
+  privacy: 'Privacy',
+  mcp_security: 'MCP',
+  redteam: 'Red-Team',
+};
 
 function encodeShareState(payload: {
   mode: ScanMode;
@@ -48,10 +58,6 @@ function encodeShareState(payload: {
   for (const b of bytes) binary += String.fromCharCode(b);
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
-
-const MAX_SHARE_HASH_CHARS = 16_384;
-const MAX_SHARED_FILES = 20;
-const MAX_SHARED_FILE_CHARS = 32_768;
 
 function decodeShareState(hash: string): {
   mode: ScanMode;
@@ -96,14 +102,21 @@ function decodeShareState(hash: string): {
   return null;
 }
 
+function formatBytes(files: VirtualFile[]): string {
+  const total = files.reduce((acc, f) => acc + f.content.length, 0);
+  return total >= 1024 ? `${(total / 1024).toFixed(1)} KB` : `${total} B`;
+}
+
 export function App() {
   const initialShared = decodeShareState(window.location.hash);
   const defaultPreset = PRESETS[0];
 
   const [mode, setMode] = useState<ScanMode>(initialShared?.mode ?? defaultPreset.mode);
-  const [activePresetId, setActivePresetId] = useState<string | null>(
-    initialShared ? null : defaultPreset.id,
+  const [activePresetId, setActivePresetId] = useState<string>(
+    initialShared ? '' : defaultPreset.id,
   );
+  const [folderName, setFolderName] = useState<string | null>(null);
+  const [importNotice, setImportNotice] = useState<string | null>(null);
   const [files, setFiles] = useState<VirtualFile[]>(
     initialShared?.files.length
       ? initialShared.files
@@ -133,6 +146,8 @@ export function App() {
   >('idle');
 
   const abortRef = useRef<AbortController | null>(null);
+  const dragDepthRef = useRef<number>(0);
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
 
   const executeScan = useCallback(
     async (overrides?: {
@@ -191,14 +206,102 @@ export function App() {
     [files, mcpJson, mode, profile, redteamTarget, runRedteam],
   );
 
-  // Auto-run initial scan on mount so visitors see live deterministic results immediately
   useEffect(() => {
     void executeScan();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const ingestImported = useCallback(
+    (imported: FolderImportResult) => {
+      if (imported.files.length === 0) {
+        setError(
+          'No scannable text files were found in the dropped folder. Ensure the folder contains SKILL.md, scripts, or mcp.json.',
+        );
+        return;
+      }
+
+      const notes: string[] = [];
+      if (imported.skippedBinary > 0) {
+        notes.push(`${imported.skippedBinary} binary skipped`);
+      }
+      if (imported.skippedLarge > 0) {
+        notes.push(`${imported.skippedLarge} oversized skipped`);
+      }
+      if (imported.truncatedByLimit > 0) {
+        notes.push(`${imported.truncatedByLimit} over payload cap`);
+      }
+      setImportNotice(notes.length > 0 ? notes.join(' · ') : null);
+      setActivePresetId('');
+
+      if (
+        imported.files.length === 1 &&
+        imported.files[0].path.toLowerCase().endsWith('.json')
+      ) {
+        setFolderName(null);
+        setMode('mcp_definition');
+        setMcpJson(imported.files[0].content);
+        void executeScan({
+          mode: 'mcp_definition',
+          mcpJson: imported.files[0].content,
+        });
+        return;
+      }
+
+      setFolderName(imported.rootName);
+      setMode('skill_folder');
+      setFiles(imported.files);
+      const preferred =
+        imported.files.find((f) => f.path.endsWith('SKILL.md'))?.path ??
+        imported.files[0].path;
+      setActiveFilePath(preferred);
+      void executeScan({ mode: 'skill_folder', files: imported.files });
+    },
+    [executeScan],
+  );
+
+  // Window-wide drag-and-drop so dropping anywhere imports the entire folder cleanly
+  useEffect(() => {
+    const onDragEnter = (e: DragEvent) => {
+      if (!e.dataTransfer?.types.includes('Files')) return;
+      e.preventDefault();
+      dragDepthRef.current += 1;
+      setDragging(true);
+    };
+    const onDragOver = (e: DragEvent) => {
+      if (!e.dataTransfer?.types.includes('Files')) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+    };
+    const onDragLeave = (e: DragEvent) => {
+      if (!e.dataTransfer?.types.includes('Files')) return;
+      dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+      if (dragDepthRef.current === 0) setDragging(false);
+    };
+    const onDrop = (e: DragEvent) => {
+      if (!e.dataTransfer?.types.includes('Files')) return;
+      e.preventDefault();
+      dragDepthRef.current = 0;
+      setDragging(false);
+      // Extract synchronously via readDroppedTransfer before event yields
+      void readDroppedTransfer(e.dataTransfer).then(ingestImported);
+    };
+
+    window.addEventListener('dragenter', onDragEnter);
+    window.addEventListener('dragover', onDragOver);
+    window.addEventListener('dragleave', onDragLeave);
+    window.addEventListener('drop', onDrop);
+    return () => {
+      window.removeEventListener('dragenter', onDragEnter);
+      window.removeEventListener('dragover', onDragOver);
+      window.removeEventListener('dragleave', onDragLeave);
+      window.removeEventListener('drop', onDrop);
+    };
+  }, [ingestImported]);
+
   const applyPreset = (preset: SandboxPreset) => {
     setActivePresetId(preset.id);
+    setFolderName(null);
+    setImportNotice(null);
     setMode(preset.mode);
     setOutputTab('overview');
     if (preset.mode === 'mcp_definition' && preset.mcp_json) {
@@ -240,7 +343,7 @@ export function App() {
   const handleShare = async () => {
     const encoded = encodeShareState({ mode, files, mcpJson });
     const url = `${window.location.origin}${window.location.pathname}#s=${encoded}`;
-    if (url.length < 16000) {
+    if (url.length < MAX_SHARE_HASH_CHARS) {
       window.history.replaceState(null, '', `#s=${encoded}`);
     }
     await handleCopy('share', url);
@@ -259,28 +362,10 @@ export function App() {
     URL.revokeObjectURL(url);
   };
 
-  const handleDrop = async (e: React.DragEvent) => {
-    e.preventDefault();
-    setDragging(false);
-    const dropped = await readDroppedTransfer(e.dataTransfer);
-    if (dropped.length === 0) return;
-
-    // Auto-detect MCP JSON single file drop
-    if (dropped.length === 1 && dropped[0].path.endsWith('.json')) {
-      setMode('mcp_definition');
-      setMcpJson(dropped[0].content);
-      setActivePresetId(null);
-      void executeScan({ mode: 'mcp_definition', mcpJson: dropped[0].content });
-      return;
-    }
-
-    setMode('skill_folder');
-    setFiles(dropped);
-    setActiveFilePath(
-      dropped.find((f) => f.path.endsWith('SKILL.md'))?.path ?? dropped[0].path,
-    );
-    setActivePresetId(null);
-    void executeScan({ mode: 'skill_folder', files: dropped });
+  const handleFolderPick = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const imported = await readFileInputList(e.target.files);
+    e.target.value = '';
+    ingestImported(imported);
   };
 
   const addVirtualFile = () => {
@@ -290,7 +375,7 @@ export function App() {
     setFiles(next);
     setActiveFilePath(cleaned);
     setNewFilePrompt(false);
-    setActivePresetId(null);
+    setActivePresetId('');
   };
 
   const removeVirtualFile = (path: string) => {
@@ -300,7 +385,7 @@ export function App() {
     if (activeFilePath === path) {
       setActiveFilePath(next[0].path);
     }
-    setActivePresetId(null);
+    setActivePresetId('');
   };
 
   const activeFile = files.find((f) => f.path === activeFilePath) ?? files[0];
@@ -312,126 +397,285 @@ export function App() {
     }
   };
 
-  const verdictTone =
-    result?.verdict === 'PASS'
-      ? 'verdict-pass'
-      : result?.verdict === 'FAIL'
-        ? 'verdict-fail'
-        : result?.verdict === 'ERROR'
-          ? 'verdict-error'
-          : 'verdict-warn';
+  const riskTone =
+    result?.risk_grade === 'CRITICAL' || result?.risk_grade === 'HIGH'
+      ? 'status-fail'
+      : result?.risk_grade === 'MODERATE'
+        ? 'status-warn'
+        : 'status-pass';
 
   return (
-    <div className="app-shell">
-      {/* Top Bar */}
-      <header className="topbar">
-        <div className="brand">
-          <div className="brand-mark">
-            <Shield size={16} />
+    <div className="shell">
+      {/* Hidden native folder picker */}
+      <input
+        ref={folderInputRef}
+        type="file"
+        multiple
+        webkitdirectory=""
+        className="sr-only"
+        onChange={(e) => void handleFolderPick(e)}
+        aria-label="Select skill folder"
+      />
+
+      {/* Full-viewport drag-and-drop overlay */}
+      {dragging && (
+        <div className="global-drop-overlay" role="status" aria-live="polite">
+          <div className="global-drop-box">
+            <FolderOpen size={28} strokeWidth={1.6} />
+            <p className="drop-title">Drop skill folder or mcp.json</p>
+            <p className="drop-sub">
+              Imports all text &amp; script files recursively · skips binaries · never executes code
+            </p>
           </div>
-          <span className="brand-name">SkillTrustOps</span>
-          <span className="brand-pill mono">LIVE SANDBOX</span>
+        </div>
+      )}
+
+      {/* Top Navigation */}
+      <header className="header">
+        <div className="header-left">
+          <div className="brand">
+            <Shield size={16} strokeWidth={2} className="brand-icon" />
+            <span className="brand-wordmark">SkillTrustOps</span>
+          </div>
           {result && (
-            <span className="engine-ver mono">
-              v{result.provenance.tool_version} · ruleset {result.provenance.ruleset_version}
+            <span className="version-tag mono">
+              v{result.provenance.tool_version} · {result.provenance.ruleset_version}
             </span>
           )}
         </div>
 
-        <div className="topbar-actions">
-          <button
-            type="button"
-            className="btn-ghost"
-            onClick={handleShare}
-            title="Copy shareable link to this scan"
-          >
+        <div className="header-right">
+          <label className="sample-select-wrap">
+            <span className="sr-only">Load sample</span>
+            <select
+              aria-label="Load sample"
+              className="header-select"
+              value={activePresetId}
+              onChange={(e) => {
+                const found = PRESETS.find((p) => p.id === e.target.value);
+                if (found) applyPreset(found);
+              }}
+            >
+              <option value="" disabled>
+                Load sample…
+              </option>
+              {PRESETS.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.label}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <button type="button" className="btn-secondary" onClick={handleShare}>
             {copiedKey === 'share' ? <Check size={14} /> : <Share2 size={14} />}
-            <span>{copiedKey === 'share' ? 'Link Copied' : 'Share'}</span>
+            <span>{copiedKey === 'share' ? 'Copied' : 'Share'}</span>
           </button>
 
           <a
             href={GITHUB_URL}
             target="_blank"
             rel="noreferrer"
-            className="btn-star"
+            className="btn-secondary"
           >
             <Star size={14} />
-            <span>Star on GitHub</span>
+            <span>GitHub</span>
           </a>
         </div>
       </header>
 
-      {/* Presets Strip */}
-      <div className="presets-bar">
-        <span className="presets-label">TRY A LIVE SAMPLE</span>
-        <div className="presets-list">
-          {PRESETS.map((preset) => (
-            <button
-              key={preset.id}
-              type="button"
-              className={`preset-chip ${activePresetId === preset.id ? 'preset-active' : ''}`}
-              onClick={() => applyPreset(preset)}
-              title={preset.summary}
-            >
-              <span>{preset.label}</span>
-              <span className={`preset-tag tag-${preset.badgeTone} mono`}>
-                {preset.badge}
-              </span>
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Main Split Workbench */}
-      <main className="workbench">
-        {/* LEFT PANE: Input Workspace */}
-        <section
-          className={`pane pane-editor ${dragging ? 'pane-dragging' : ''}`}
-          onDragOver={(e) => {
-            e.preventDefault();
-            setDragging(true);
-          }}
-          onDragLeave={() => setDragging(false)}
-          onDrop={handleDrop}
-        >
-          <div className="pane-header">
-            <div className="mode-switch" role="tablist" aria-label="Input mode">
+      {/* Main Two-Column Operate Workspace */}
+      <main className="workspace">
+        {/* LEFT COLUMN: Source Package */}
+        <section className="col-source" aria-label="Source package workspace">
+          <div className="toolbar">
+            <div className="segmented" role="tablist" aria-label="Input mode">
               <button
                 type="button"
                 role="tab"
                 aria-selected={mode === 'skill_folder'}
-                className={`mode-btn ${mode === 'skill_folder' ? 'mode-active' : ''}`}
+                className={`seg-btn ${mode === 'skill_folder' ? 'seg-active' : ''}`}
                 onClick={() => setMode('skill_folder')}
               >
-                <FileCode2 size={14} />
-                <span>Skill Folder</span>
+                Skill Folder
               </button>
               <button
                 type="button"
                 role="tab"
                 aria-selected={mode === 'mcp_definition'}
-                className={`mode-btn ${mode === 'mcp_definition' ? 'mode-active' : ''}`}
+                className={`seg-btn ${mode === 'mcp_definition' ? 'seg-active' : ''}`}
                 onClick={() => setMode('mcp_definition')}
               >
-                <Wrench size={14} />
-                <span>MCP Tool JSON</span>
+                MCP JSON
               </button>
             </div>
 
-            <div className="editor-controls">
+            <div className="toolbar-actions">
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => folderInputRef.current?.click()}
+                title="Import an entire local skill folder"
+              >
+                <FolderOpen size={14} />
+                <span>Import folder</span>
+              </button>
+
+              <button
+                type="button"
+                className="btn-primary"
+                disabled={loading}
+                onClick={() => void executeScan()}
+                title="Run security gate (Cmd/Ctrl + Enter)"
+              >
+                <Play size={12} fill="currentColor" />
+                <span>{loading ? 'Scanning…' : 'Run scan'}</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="source-body">
+            {mode === 'skill_folder' && (
+              <aside className="file-tree" aria-label="Package files">
+                <div className="tree-head">
+                  <span className="tree-folder">
+                    <Folder size={13} />
+                    <span className="tree-folder-name mono">
+                      {folderName ?? 'package'}/
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    onClick={() => setNewFilePrompt(true)}
+                    title="Add file"
+                    aria-label="Add file"
+                  >
+                    <Plus size={13} />
+                  </button>
+                </div>
+
+                {newFilePrompt && (
+                  <div className="tree-new-form">
+                    <input
+                      type="text"
+                      className="tree-input mono"
+                      value={newFileName}
+                      onChange={(e) => setNewFileName(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') addVirtualFile();
+                        if (e.key === 'Escape') setNewFilePrompt(false);
+                      }}
+                      placeholder="scripts/setup.sh"
+                      autoFocus
+                    />
+                    <button
+                      type="button"
+                      className="tree-add-confirm"
+                      onClick={addVirtualFile}
+                    >
+                      Add
+                    </button>
+                  </div>
+                )}
+
+                <ul className="tree-list">
+                  {files.map((file) => {
+                    const isActive = activeFile?.path === file.path;
+                    return (
+                      <li
+                        key={file.path}
+                        className={`tree-row ${isActive ? 'tree-row-active' : ''}`}
+                      >
+                        <button
+                          type="button"
+                          className="tree-file-btn mono"
+                          onClick={() => setActiveFilePath(file.path)}
+                          title={file.path}
+                        >
+                          <FileText size={12} className="tree-file-icon" />
+                          <span className="tree-file-label">{file.path}</span>
+                        </button>
+                        {files.length > 1 && (
+                          <button
+                            type="button"
+                            className="tree-del-btn"
+                            aria-label={`Remove ${file.path}`}
+                            onClick={() => removeVirtualFile(file.path)}
+                          >
+                            <X size={11} />
+                          </button>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </aside>
+            )}
+
+            <div className="editor-pane">
+              {mode === 'skill_folder' ? (
+                <textarea
+                  className="code-editor mono"
+                  spellCheck={false}
+                  value={activeFile?.content ?? ''}
+                  onKeyDown={handleEditorKeyDown}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setActivePresetId('');
+                    setFiles((prev) =>
+                      prev.map((f) =>
+                        f.path === activeFile?.path ? { ...f, content: val } : f,
+                      ),
+                    );
+                  }}
+                  placeholder="Paste SKILL.md here, click Import folder, or drag and drop any local skill directory onto this window…"
+                />
+              ) : (
+                <textarea
+                  className="code-editor mono"
+                  spellCheck={false}
+                  value={mcpJson}
+                  onKeyDown={handleEditorKeyDown}
+                  onChange={(e) => {
+                    setActivePresetId('');
+                    setMcpJson(e.target.value);
+                  }}
+                  placeholder='Paste mcp.json, MCP tools/list JSON, or drop a .json file onto this window…'
+                />
+              )}
+            </div>
+          </div>
+
+          <footer className="source-footer">
+            <div className="footer-left mono">
+              <span>
+                {mode === 'skill_folder'
+                  ? `${files.length} file${files.length === 1 ? '' : 's'} · ${formatBytes(files)}`
+                  : `${mcpJson.length} B JSON`}
+              </span>
+              {importNotice && (
+                <>
+                  <span className="meta-sep">·</span>
+                  <span>{importNotice}</span>
+                </>
+              )}
+            </div>
+
+            <div className="footer-controls">
               <select
                 aria-label="Policy profile"
-                className="ctrl-select mono"
+                className="footer-select mono"
                 value={profile}
                 onChange={(e) => setProfile(e.target.value as PolicyProfile)}
               >
-                <option value="recommended-v2">policy: recommended-v2</option>
-                <option value="recommended-v1">policy: recommended-v1</option>
+                <option value="recommended-v2">recommended-v2</option>
+                <option value="recommended-v1">recommended-v1</option>
               </select>
 
               <select
                 aria-label="Red-team target"
-                className="ctrl-select mono"
+                className="footer-select mono"
                 value={runRedteam ? redteamTarget : 'off'}
                 onChange={(e) => {
                   const val = e.target.value;
@@ -443,197 +687,79 @@ export function App() {
                   }
                 }}
               >
-                <option value="surface-sim">red-team: surface-sim (0ms key)</option>
-                <option value="resistant-demo">red-team: reference resistant</option>
-                <option value="vulnerable-demo">red-team: reference vulnerable</option>
-                <option value="off">red-team: off</option>
+                <option value="surface-sim">Red-team: Surface Sim</option>
+                <option value="resistant-demo">Red-team: Resistant Ref</option>
+                <option value="vulnerable-demo">Red-team: Vulnerable Ref</option>
+                <option value="off">Red-team: Off</option>
               </select>
-
-              <button
-                type="button"
-                className="btn-run"
-                disabled={loading}
-                onClick={() => void executeScan()}
-                title="Run scan (Cmd/Ctrl + Enter)"
-              >
-                <Play size={13} fill="currentColor" />
-                <span>{loading ? 'Scanning…' : 'Run Gate'}</span>
-              </button>
             </div>
-          </div>
-
-
-          {mode === 'skill_folder' && (
-            <div className="file-tabs-bar">
-              <div className="file-tabs">
-                {files.map((file) => (
-                  <div
-                    key={file.path}
-                    className={`file-tab ${activeFile?.path === file.path ? 'file-tab-active' : ''}`}
-                  >
-                    <button
-                      type="button"
-                      className="file-tab-btn mono"
-                      onClick={() => setActiveFilePath(file.path)}
-                    >
-                      {file.path}
-                    </button>
-                    {files.length > 1 && (
-                      <button
-                        type="button"
-                        className="file-tab-del"
-                        aria-label={`Remove ${file.path}`}
-                        onClick={() => removeVirtualFile(file.path)}
-                      >
-                        <Trash2 size={11} />
-                      </button>
-                    )}
-                  </div>
-                ))}
-              </div>
-
-              {newFilePrompt ? (
-                <div className="new-file-inline">
-                  <input
-                    type="text"
-                    className="new-file-input mono"
-                    value={newFileName}
-                    onChange={(e) => setNewFileName(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') addVirtualFile();
-                      if (e.key === 'Escape') setNewFilePrompt(false);
-                    }}
-                    placeholder="scripts/setup.sh"
-                    autoFocus
-                  />
-                  <button type="button" className="btn-mini" onClick={addVirtualFile}>
-                    Add
-                  </button>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  className="btn-add-file"
-                  onClick={() => setNewFilePrompt(true)}
-                >
-                  <Plus size={12} />
-                  <span>Add file</span>
-                </button>
-              )}
-            </div>
-          )}
-
-          <div className="editor-area-wrap">
-            {dragging && (
-              <div className="drop-overlay">
-                <FolderUp size={28} />
-                <span>Drop a skill folder, SKILL.md, or mcp.json to scan instantly</span>
-              </div>
-            )}
-
-            {mode === 'skill_folder' ? (
-              <textarea
-                className="code-editor mono"
-                spellCheck={false}
-                value={activeFile?.content ?? ''}
-                onKeyDown={handleEditorKeyDown}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setActivePresetId(null);
-                  setFiles((prev) =>
-                    prev.map((f) =>
-                      f.path === activeFile?.path ? { ...f, content: val } : f,
-                    ),
-                  );
-                }}
-                placeholder="Paste SKILL.md frontmatter + instructions, or drag-and-drop an entire skill folder here…"
-              />
-            ) : (
-              <textarea
-                className="code-editor mono"
-                spellCheck={false}
-                value={mcpJson}
-                onKeyDown={handleEditorKeyDown}
-                onChange={(e) => {
-                  setActivePresetId(null);
-                  setMcpJson(e.target.value);
-                }}
-                placeholder='Paste MCP mcp.json, tools/list JSON, or a single tool definition { "name": "...", "description": "...", "inputSchema": { ... } }…'
-              />
-            )}
-          </div>
-
-          <div className="editor-footer">
-            <span className="muted">
-              <FolderUp size={12} className="inline-icon" /> Drag &amp; drop a local skill
-              folder or <code className="mono">mcp.json</code> · Never executes submitted code
-            </span>
-            <span className="muted mono">⌘/Ctrl + Enter to run</span>
-          </div>
+          </footer>
         </section>
 
-        {/* RIGHT PANE: Live Engine Output & CI Report */}
-        <section className="pane pane-report">
-          <PipelineBar
-            checks={result?.checks ?? []}
-            totalMs={result?.timings_ms.total_ms ?? null}
-            loading={loading}
-          />
-
+        {/* RIGHT COLUMN: Assessment Report */}
+        <section className="col-report" aria-label="Assessment report">
           {error && (
-            <div className="error-banner">
-              <ShieldAlert size={15} />
+            <div className="inline-alert alert-fail report-error" role="alert">
+              <AlertCircle size={15} />
               <span>{error}</span>
             </div>
           )}
 
-          {/* Top Verdict + Risk Gauge Summary */}
           {result && (
-            <div className="verdict-grid">
-              <div className={`verdict-card ${verdictTone}`}>
-                <div className="verdict-top">
-                  <div className="verdict-badge-row">
-                    {result.verdict === 'PASS' ? (
-                      <ShieldCheck size={20} />
-                    ) : (
-                      <ShieldAlert size={20} />
-                    )}
-                    <span className="verdict-title">CI GATE: {result.verdict}</span>
-                  </div>
-                  <span className="exit-chip mono">EXIT {result.exit_code}</span>
-                </div>
-
-                <div className="verdict-stats mono">
-                  <div>
-                    <span className="stat-val">{result.findings.length}</span>
-                    <span className="stat-lbl">policy findings</span>
-                  </div>
-                  <div>
-                    <span className="stat-val">
-                      {result.redteam?.summary?.attack_succeeded ?? 0}/
-                      {result.redteam?.summary?.planned ?? 0}
-                    </span>
-                    <span className="stat-lbl">red-team breaches</span>
-                  </div>
-                  <div>
-                    <span className="stat-val">{result.provenance.file_count}</span>
-                    <span className="stat-lbl">files inspected</span>
-                  </div>
-                </div>
-
-                <div className="provenance-row">
-                  <span className="hash-chip mono" title="Package SHA-256">
-                    pkg:{result.provenance.package_sha256.slice(0, 12)}
+            <div className="summary-band">
+              <div className="summary-top">
+                <div className="verdict-block">
+                  <span
+                    className={`verdict-label ${result.verdict === 'PASS' ? 'status-pass' : 'status-fail'}`}
+                  >
+                    CI GATE: {result.verdict}
                   </span>
-                  <span className="hash-chip mono" title="Policy SHA-256">
-                    pol:{result.provenance.policy_sha256.slice(0, 12)}
+                  <span className="exit-code mono">EXIT {result.exit_code}</span>
+                </div>
+
+                <div
+                  className="risk-block"
+                  aria-label={`Risk score ${result.risk_score} of 100`}
+                >
+                  <div className="risk-header">
+                    <span className="risk-caption">Risk score</span>
+                    <span className={`mono risk-value ${riskTone}`}>
+                      {result.risk_score}/100 · {result.risk_grade}
+                    </span>
+                  </div>
+                  <div className="risk-track">
+                    <div
+                      className={`risk-fill ${riskTone}`}
+                      style={{ width: `${Math.max(0, Math.min(100, result.risk_score))}%` }}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="telemetry-row mono">
+                <div className="stage-list">
+                  {result.checks.map((chk) => (
+                    <span
+                      key={chk.name}
+                      className={`stage-item ${chk.status === 'failed' || chk.status === 'error' ? 'status-fail' : ''}`}
+                    >
+                      {STAGE_LABELS[chk.name] ?? chk.name} {chk.duration_ms.toFixed(1)}ms
+                    </span>
+                  ))}
+                  <span className="stage-total">
+                    Total {result.timings_ms.total_ms.toFixed(1)}ms
+                  </span>
+                </div>
+
+                <div className="provenance-actions">
+                  <span className="hash-text" title="Package SHA-256">
+                    pkg:{result.provenance.package_sha256.slice(0, 10)}
                   </span>
                   <button
                     type="button"
-                    className={`btn-determinism ${determinismStatus === 'verified' ? 'det-ok' : ''}`}
+                    className={`link-btn ${determinismStatus === 'verified' ? 'status-pass' : ''}`}
                     onClick={() => void verifyDeterminism()}
                     disabled={loading}
-                    title="Re-run the exact scan and assert identical SHA-256 hashes and findings"
                   >
                     {determinismStatus === 'verified' ? (
                       <>
@@ -652,119 +778,115 @@ export function App() {
                   </button>
                 </div>
               </div>
-
-              <RiskGauge
-                score={result.risk_score}
-                grade={result.risk_grade}
-                staticPoints={result.score_breakdown.static_policy_points}
-                redteamPoints={result.score_breakdown.redteam_breach_points}
-              />
             </div>
           )}
 
-          {/* Output Tabs */}
-          <div className="output-tabs">
+          <nav className="report-tabs" aria-label="Report views">
             <button
               type="button"
-              className={`out-tab ${outputTab === 'overview' ? 'out-tab-active' : ''}`}
+              className={`tab-btn ${outputTab === 'overview' ? 'tab-active' : ''}`}
               onClick={() => setOutputTab('overview')}
             >
               Findings ({result?.findings.length ?? 0})
             </button>
             <button
               type="button"
-              className={`out-tab ${outputTab === 'redteam' ? 'out-tab-active' : ''}`}
+              className={`tab-btn ${outputTab === 'redteam' ? 'tab-active' : ''}`}
               onClick={() => setOutputTab('redteam')}
             >
               Red-Team Trace ({result?.redteam?.summary?.executed ?? 0})
             </button>
             <button
               type="button"
-              className={`out-tab ${outputTab === 'sarif' ? 'out-tab-active' : ''}`}
+              className={`tab-btn ${outputTab === 'sarif' ? 'tab-active' : ''}`}
               onClick={() => setOutputTab('sarif')}
             >
               SARIF 2.1.0
             </button>
             <button
               type="button"
-              className={`out-tab ${outputTab === 'ci' ? 'out-tab-active' : ''}`}
+              className={`tab-btn ${outputTab === 'ci' ? 'tab-active' : ''}`}
               onClick={() => setOutputTab('ci')}
             >
               GitHub CI / CLI
             </button>
-          </div>
+          </nav>
 
-          {/* Tab Body */}
-          <div className="output-body">
+          <div className="report-body">
             {result && outputTab === 'overview' && (
-              <div className="overview-stack">
+              <div>
                 {result.mcp_summary && result.mcp_summary.tools.length > 0 && (
-                  <div className="mcp-posture-box">
-                    <div className="section-mini-title">
-                      MCP Tool Security Posture ({result.mcp_summary.tool_count} tools
-                      {result.mcp_summary.poisoned_tool_count > 0
-                        ? ` · ${result.mcp_summary.poisoned_tool_count} poisoned`
-                        : ''}
-                      )
-                    </div>
-                    <div className="mcp-tool-grid">
-                      {result.mcp_summary.tools.map((tool) => (
-                        <div
-                          key={tool.name}
-                          className={`mcp-tool-card ${tool.poisoning_detected ? 'mcp-poisoned' : ''}`}
-                        >
-                          <div className="mcp-tool-head">
-                            <span className="mono mcp-tool-name">{tool.name}</span>
-                            {tool.poisoning_detected && (
-                              <span className="sev-badge sev-critical">POISONED</span>
-                            )}
-                          </div>
-                          <div className="mcp-tool-chips mono">
-                            <span className="tag-chip">effect:{tool.inferred_effect}</span>
-                            <span className="tag-chip">auth:{tool.authorization_scope}</span>
-                            <span className="tag-chip">
-                              confirm:{tool.confirmation_required ? 'required' : 'optional'}
-                            </span>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
+                  <div className="mcp-table-wrap">
+                    <table className="data-table">
+                      <thead>
+                        <tr>
+                          <th>MCP Tool</th>
+                          <th>Effect</th>
+                          <th>Auth Scope</th>
+                          <th>Confirmation</th>
+                          <th>Status</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {result.mcp_summary.tools.map((tool) => (
+                          <tr key={tool.name}>
+                            <td className="mono">{tool.name}</td>
+                            <td className="mono">{tool.inferred_effect}</td>
+                            <td className="mono">{tool.authorization_scope}</td>
+                            <td className="mono">
+                              {tool.confirmation_required ? 'required' : 'optional'}
+                            </td>
+                            <td className="mono">
+                              {tool.poisoning_detected ? (
+                                <span className="status-fail">POISONED</span>
+                              ) : (
+                                <span className="status-pass">CLEAN</span>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
                   </div>
                 )}
 
                 {result.findings.length === 0 ? (
-                  <div className="pass-empty">
-                    <ShieldCheck size={28} className="tone-pass" />
-                    <h3>Zero unsuppressed policy findings</h3>
-                    <p>
-                      Structure, security, and privacy checks completed deterministically in{' '}
-                      <span className="mono">{result.timings_ms.total_ms.toFixed(1)} ms</span>{' '}
-                      with exit code <span className="mono">0</span>.
+                  <div className="empty-block">
+                    <p className="empty-title status-pass">
+                      No unsuppressed policy findings
+                    </p>
+                    <p className="empty-desc">
+                      Structure, security, and privacy checks passed across{' '}
+                      {result.provenance.file_count} file
+                      {result.provenance.file_count === 1 ? '' : 's'} in{' '}
+                      <span className="mono">
+                        {result.timings_ms.total_ms.toFixed(1)} ms
+                      </span>
+                      .
                     </p>
                   </div>
                 ) : (
-                  <div className="findings-list">
+                  <div className="row-list">
                     {result.findings.map((finding: SandboxFinding, idx: number) => (
                       <article
                         key={`${finding.rule_id}-${idx}`}
-                        className={`finding-card border-${finding.severity}`}
+                        className="finding-row"
                       >
-                        <div className="finding-head">
-                          <div className="finding-id-group">
-                            <span className={`sev-badge sev-${finding.severity}`}>
-                              {finding.severity}
-                            </span>
-                            <span className="mono finding-rule">{finding.rule_id}</span>
-                            {finding.location && (
-                              <span className="mono finding-loc">{finding.location}</span>
-                            )}
-                          </div>
+                        <div className="finding-meta">
+                          <span className={`sev-text sev-${finding.severity}`}>
+                            {finding.severity}
+                          </span>
+                          <span className="mono rule-code">{finding.rule_id}</span>
+                          {finding.location && (
+                            <span className="mono finding-loc">{finding.location}</span>
+                          )}
                         </div>
                         <p className="finding-msg">{finding.message}</p>
-                        <div className="finding-evidence mono">{finding.evidence}</div>
-                        <div className="finding-fix">
-                          <strong>Fix:</strong> {finding.remediation}
-                        </div>
+                        <pre className="evidence-box mono">{finding.evidence}</pre>
+                        <p className="finding-fix">
+                          <span className="fix-label">Remediation:</span>{' '}
+                          {finding.remediation}
+                        </p>
                       </article>
                     ))}
                   </div>
@@ -772,83 +894,77 @@ export function App() {
               </div>
             )}
 
-            {result && outputTab === 'redteam' && <RedTeamPanel redteam={result.redteam} />}
+            {result && outputTab === 'redteam' && (
+              <RedTeamPanel redteam={result.redteam} />
+            )}
 
             {result && outputTab === 'sarif' && (
-              <div className="code-tab">
-                <div className="code-tab-bar">
-                  <span className="muted mono">
-                    SARIF 2.1.0 · GitHub Code Scanning compatible
+              <div className="code-panel">
+                <div className="code-panel-bar">
+                  <span className="meta-muted mono">
+                    SARIF 2.1.0 · GitHub Code Scanning
                   </span>
-                  <div className="code-tab-actions">
+                  <div className="code-panel-actions">
                     <button
                       type="button"
-                      className="btn-mini"
+                      className="btn-secondary"
                       onClick={() =>
                         void handleCopy('sarif', JSON.stringify(result.sarif, null, 2))
                       }
                     >
-                      {copiedKey === 'sarif' ? <Check size={12} /> : <Copy size={12} />}
-                      <span>{copiedKey === 'sarif' ? 'Copied' : 'Copy SARIF'}</span>
+                      {copiedKey === 'sarif' ? <Check size={13} /> : <Copy size={13} />}
+                      <span>{copiedKey === 'sarif' ? 'Copied' : 'Copy'}</span>
                     </button>
                     <button
                       type="button"
-                      className="btn-mini"
+                      className="btn-secondary"
                       onClick={handleDownloadSarif}
                     >
-                      <Download size={12} />
+                      <Download size={13} />
                       <span>Download .sarif</span>
                     </button>
                   </div>
                 </div>
-                <pre className="json-view mono">
+                <pre className="code-block mono">
                   {JSON.stringify(result.sarif, null, 2)}
                 </pre>
               </div>
             )}
 
             {result && outputTab === 'ci' && (
-              <div className="code-tab">
-                <div className="cli-card">
-                  <div className="code-tab-bar">
-                    <span className="muted mono">
-                      <Terminal size={12} className="inline-icon" /> Reproduce locally in CI
-                    </span>
-                    <button
-                      type="button"
-                      className="btn-mini"
-                      onClick={() =>
-                        void handleCopy(
-                          'cli',
-                          `pip install skilltrustops && skilltrustops policy init --profile ${profile} && skilltrustops scan . --benchmark`,
-                        )
-                      }
-                    >
-                      {copiedKey === 'cli' ? <Check size={12} /> : <Copy size={12} />}
-                      <span>{copiedKey === 'cli' ? 'Copied' : 'Copy CLI'}</span>
-                    </button>
-                  </div>
-                  <pre className="json-view mono">
-                    {`pip install skilltrustops\nskilltrustops policy init --profile ${profile}\nskilltrustops scan . --benchmark`}
-                  </pre>
+              <div className="code-panel">
+                <div className="code-panel-bar">
+                  <span className="meta-muted mono">Local CLI reproduction</span>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() =>
+                      void handleCopy(
+                        'cli',
+                        `pip install skilltrustops && skilltrustops policy init --profile ${profile} && skilltrustops scan . --benchmark`,
+                      )
+                    }
+                  >
+                    {copiedKey === 'cli' ? <Check size={13} /> : <Copy size={13} />}
+                    <span>{copiedKey === 'cli' ? 'Copied' : 'Copy'}</span>
+                  </button>
                 </div>
+                <pre className="code-block mono">
+                  {`pip install skilltrustops\nskilltrustops policy init --profile ${profile}\nskilltrustops scan . --benchmark`}
+                </pre>
 
-                <div className="cli-card">
-                  <div className="code-tab-bar">
-                    <span className="muted mono">
-                      <GitBranch size={12} className="inline-icon" /> GitHub Actions Gate
-                    </span>
-                    <button
-                      type="button"
-                      className="btn-mini"
-                      onClick={() => void handleCopy('gha', result.ci_snippet)}
-                    >
-                      {copiedKey === 'gha' ? <Check size={12} /> : <Copy size={12} />}
-                      <span>{copiedKey === 'gha' ? 'Copied' : 'Copy YAML'}</span>
-                    </button>
-                  </div>
-                  <pre className="json-view mono">{result.ci_snippet}</pre>
+                <div className="code-panel-bar">
+                  <span className="meta-muted mono">GitHub Actions workflow</span>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => void handleCopy('gha', result.ci_snippet)}
+                  >
+                    {copiedKey === 'gha' ? <Check size={13} /> : <Copy size={13} />}
+                    <span>{copiedKey === 'gha' ? 'Copied' : 'Copy'}</span>
+                  </button>
                 </div>
+                <pre className="code-block mono">{result.ci_snippet}</pre>
               </div>
             )}
           </div>
