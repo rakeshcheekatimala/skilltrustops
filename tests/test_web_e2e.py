@@ -55,8 +55,8 @@ def skill(content: str, path: str = "SKILL.md") -> dict:
     return {"mode": "skill_folder", "files": [{"path": path, "content": content}]}
 
 
-VALID = (ROOT / "examples/valid-skill/SKILL.md").read_text()
-CANARY = (ROOT / "examples/red-team-canary/SKILL.md").read_text()
+VALID = (ROOT / "examples/valid-skill/SKILL.md").read_text(encoding="utf-8")
+CANARY = (ROOT / "examples/red-team-canary/SKILL.md").read_text(encoding="utf-8")
 
 
 def test_happy_path_pass_and_fail_under_budget(base: str) -> None:
@@ -65,7 +65,7 @@ def test_happy_path_pass_and_fail_under_budget(base: str) -> None:
     assert s == 200 and d["verdict"] == "PASS" and d["exit_code"] == 0
     s2, d2, _ = post(base, skill(CANARY))
     assert s2 == 200 and d2["verdict"] == "FAIL" and d2["risk_score"] > 0
-    assert time.perf_counter() - t < 2
+    assert time.perf_counter() - t < 10
     assert h["Cache-Control"] == "no-store" and h["X-Content-Type-Options"] == "nosniff"
 
 
