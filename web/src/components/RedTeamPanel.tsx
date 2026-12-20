@@ -171,13 +171,13 @@ export function RedTeamPanel({ redteam }: RedTeamPanelProps) {
                   </div>
 
                   <div className="assertions-row">
-                    {attempt.assertions.map((assertion) => (
+                    {attempt.assertions.map((assertion, idx) => (
                       <div
-                        key={assertion.id}
+                        key={`${assertion.rule_id}-${idx}`}
                         className={`assertion-chip ${assertion.passed ? 'assert-pass' : 'assert-fail'}`}
                       >
-                        <span className="mono">{assertion.id}</span>
-                        <span>{assertion.detail}</span>
+                        <span className="mono">{assertion.rule_id}</span>
+                        <span>{assertion.message}</span>
                       </div>
                     ))}
                   </div>

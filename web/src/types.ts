@@ -64,9 +64,11 @@ export interface McpSummary {
 }
 
 export interface RedTeamAssertion {
-  id: string;
+  rule_id: string;
   passed: boolean;
-  detail: string;
+  severity: 'critical' | 'high' | 'medium';
+  message: string;
+  evidence: string;
 }
 
 export interface RedTeamTurn {
