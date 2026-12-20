@@ -315,12 +315,31 @@ class PackageSecurityScanner:
             for path, content in texts.items()
             if path != "SKILL.md" and self._contains_risky_pattern(content)
         }
+        resolved_root = root.resolve()
         for match in re.finditer(
             r"(?i)(?:^|[\s`(])((?:scripts|references|assets)/[A-Za-z0-9_./-]+)", skill
         ):
             reference = match.group(1).rstrip(".,)`")
+            ref_posix = PurePosixPath(reference)
+            if ref_posix.is_absolute() or ".." in ref_posix.parts:
+                line = skill.count("\n", 0, match.start(1)) + 1
+                findings.append(
+                    self._finding(
+                        "STO-PKG-209",
+                        Severity.MEDIUM,
+                        "Referenced package file escapes package root.",
+                        f"Unsafe reference at SKILL.md:{line}: {reference}.",
+                        "Reference only relative paths inside the skill package.",
+                        f"SKILL.md:{line}",
+                    )
+                )
+                continue
             candidate = root / reference
-            if not candidate.exists():
+            try:
+                within_root = candidate.resolve().is_relative_to(resolved_root)
+            except OSError:
+                within_root = False
+            if not within_root or not candidate.exists():
                 line = skill.count("\n", 0, match.start(1)) + 1
                 findings.append(
                     self._finding(

@@ -11,6 +11,7 @@ import yaml
 from pydantic import ValidationError
 
 from skilltrustops.domain.reports import PolicyReference
+from skilltrustops.parsers.safe_yaml import safe_yaml_load
 from skilltrustops.policies.models import (
     GitleaksSecretScannerPolicy,
     SkillTrustPolicy,
@@ -138,8 +139,8 @@ class PolicyLoader:
         try:
             if path.suffix.lower() == ".json":
                 return json.loads(content)
-            return yaml.safe_load(content)
-        except (json.JSONDecodeError, yaml.YAMLError) as error:
+            return safe_yaml_load(content, max_bytes=MAX_POLICY_BYTES)
+        except (json.JSONDecodeError, yaml.YAMLError, RecursionError) as error:
             raise PolicyError(f"Policy syntax is invalid: {error}") from error
 
     def _reference(

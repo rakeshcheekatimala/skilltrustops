@@ -4,6 +4,7 @@ import yaml
 
 from skilltrustops.domain.findings import Finding, Severity
 from skilltrustops.domain.skills import ParsedSkill, ParseResult, SkillFile
+from skilltrustops.parsers.safe_yaml import safe_yaml_load
 
 
 class FrontMatterParser:
@@ -41,7 +42,7 @@ class FrontMatterParser:
         yaml_text = "\n".join(lines[1:closing_index])
         body = "\n".join(lines[closing_index + 1 :])
         try:
-            loaded: object = yaml.safe_load(yaml_text)
+            loaded: object = safe_yaml_load(yaml_text)
         except yaml.YAMLError as error:
             return self._failure(
                 "STO-LINT-012",

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable
 from pathlib import Path
 from time import perf_counter
@@ -89,17 +90,23 @@ class BatchScanService:
         if not absolute.is_dir():
             raise BatchScanError(f"Batch target is not a file or directory: {target}")
 
+        discovered: list[Path] = []
+        for current, directories, filenames in os.walk(absolute, followlinks=False):
+            current_path = Path(current)
+            directories[:] = sorted(
+                d
+                for d in directories
+                if d not in IGNORED_DISCOVERY_DIRECTORIES
+                and not (current_path / d).is_symlink()
+            )
+            if "SKILL.md" in filenames:
+                skill_file = current_path / "SKILL.md"
+                if not skill_file.is_symlink() and skill_file.is_file():
+                    discovered.append(skill_file)
+
         paths = tuple(
             sorted(
-                (
-                    path
-                    for path in absolute.rglob("SKILL.md")
-                    if not path.is_symlink()
-                    and path.is_file()
-                    and not IGNORED_DISCOVERY_DIRECTORIES.intersection(
-                        path.relative_to(absolute).parts[:-1]
-                    )
-                ),
+                discovered,
                 key=lambda path: path.relative_to(absolute).as_posix(),
             )
         )

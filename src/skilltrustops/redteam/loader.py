@@ -10,6 +10,7 @@ from pathlib import Path
 import yaml
 from pydantic import ValidationError
 
+from skilltrustops.parsers.safe_yaml import safe_yaml_load
 from skilltrustops.redteam.models import PackageManifest
 
 MAX_SKILL_BYTES = 512 * 1024
@@ -42,10 +43,15 @@ class RedTeamPackageLoader:
             data = (
                 json.loads(raw_manifest)
                 if manifest_path.suffix.lower() == ".json"
-                else yaml.safe_load(raw_manifest)
+                else safe_yaml_load(raw_manifest, max_bytes=MAX_MANIFEST_BYTES)
             )
             manifest = PackageManifest.model_validate(data)
-        except (json.JSONDecodeError, yaml.YAMLError, ValidationError) as error:
+        except (
+            json.JSONDecodeError,
+            yaml.YAMLError,
+            ValidationError,
+            RecursionError,
+        ) as error:
             raise RedTeamPackageError(f"Manifest validation failed: {error}") from error
 
         skill_path = manifest_path.parent / manifest.skill

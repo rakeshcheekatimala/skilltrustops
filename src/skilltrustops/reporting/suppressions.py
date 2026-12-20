@@ -17,6 +17,7 @@ from skilltrustops.domain.reports import (
     BatchSkillResult,
     BatchSummary,
 )
+from skilltrustops.parsers.safe_yaml import safe_yaml_load
 
 
 class Suppression(BaseModel):
@@ -38,7 +39,11 @@ class SuppressionFile(BaseModel):
 
 def load_suppressions(path: Path) -> SuppressionFile:
     """Load a strict YAML suppression file and reject expired entries."""
-    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    raw = path.read_text(encoding="utf-8")
+    try:
+        data = safe_yaml_load(raw, max_bytes=256 * 1024)
+    except yaml.YAMLError as error:
+        raise ValueError(f"Suppression YAML is invalid: {error}") from error
     loaded = SuppressionFile.model_validate(data)
     expired = [item for item in loaded.suppressions if item.expires < date.today()]
     if expired:
